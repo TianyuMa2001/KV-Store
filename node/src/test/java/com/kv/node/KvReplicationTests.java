@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.*;
 import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -94,6 +95,63 @@ class KvReplicationTests {
         try(KvController c=leader(1,1,"")) {
             assertEquals(400,c.put(new PutRequest()).getStatusCode().value());
             assertEquals(403,c.replicate(KvCorrectnessTests.replica(2,"a")).getStatusCode().value());
+        }
+    }
+    @Test void followerDoesNotConfirmAVersionItDidNotKeep() throws Exception {
+        Config cfg=KvCorrectnessTests.config("follower",1,1,"");cfg.replicationDelayMs=0;
+        try(KvController c=new KvController(cfg,RestClient.create())) {
+            c.replicate(KvCorrectnessTests.replica(3,"old3"));
+            assertEquals(409,c.replicate(KvCorrectnessTests.replica(1,"NEW")).getStatusCode().value());
+            assertEquals("old3",c.localRead("key").getBody().value);
+        }
+    }
+    static KvController patientLeader(String peers) throws Exception {
+        Config c=KvCorrectnessTests.config("leader",2,1,peers);
+        c.writeDelayMs=0;c.readDelayMs=0;c.timeoutMs=5000;
+        return new KvController(c,new NodeApplication().restClient(c));
+    }
+    /** Sends writes v1..vN at once and lets the peer answer only after the leader has stored all of them. */
+    static List<Integer> overlappingWrites(KvController c, int count, CountDownLatch release) throws Exception {
+        ExecutorService callers=Executors.newFixedThreadPool(count);
+        try {
+            List<Future<Integer>> results=new ArrayList<>();
+            for(int i=1;i<=count;i++) {
+                final int n=i;
+                results.add(callers.submit(()->c.put(KvCorrectnessTests.put("v"+n)).getStatusCode().value()));
+                for(int wait=0; c.localRead("key").getBody()==null || c.localRead("key").getBody().version<n; wait++) {
+                    assertTrue(wait<400,"leader did not store v"+n);Thread.sleep(5);
+                }
+            }
+            release.countDown();
+            List<Integer> statuses=new ArrayList<>();
+            for(Future<Integer> r:results) statuses.add(r.get(5,TimeUnit.SECONDS));
+            return statuses;
+        } finally {release.countDown();callers.shutdownNow();}
+    }
+
+    @Test void writeOvertakenByANewerWriteFromTheSameLeaderStillCounts() throws Exception {
+        CountDownLatch release=new CountDownLatch(1);
+        try(Peer p=new Peer(release,409,"{\"value\":\"v2\",\"version\":2}");KvController c=patientLeader(p.url())) {
+            assertEquals(List.of(201,201),overlappingWrites(c,2,release));
+        }
+    }
+    @Test void overlappingWritesDoNotCountAFollowersValueFromBeforeTheLeaderLostItsData() throws Exception {
+        CountDownLatch release=new CountDownLatch(1);
+        try(Peer p=new Peer(release,409,"{\"value\":\"old3\",\"version\":3}");KvController c=patientLeader(p.url())) {
+            assertEquals(List.of(503,503,503,503),overlappingWrites(c,4,release));
+            assertEquals(0,p.applied.getCount());
+        }
+    }
+    @Test void writeOlderThanAFollowersCopyIsNotAcknowledged() throws Exception {
+        try(Peer p=new Peer(null,409,"{\"value\":\"old3\",\"version\":3}");KvController c=patientLeader(p.url())) {
+            assertEquals(503,c.put(KvCorrectnessTests.put("NEW")).getStatusCode().value());
+            assertEquals(0,p.applied.getCount(),"the refusal must come from the follower, not a timeout");
+        }
+    }
+    @Test void textThatCannotBeStoredExactlyIsRejected() throws Exception {
+        try(KvController c=leader(1,1,"")) {
+            assertEquals(400,c.put(KvCorrectnessTests.put("a\ud800b")).getStatusCode().value());
+            assertEquals(201,c.put(KvCorrectnessTests.put("\ud83d\ude00")).getStatusCode().value());
         }
     }
 }

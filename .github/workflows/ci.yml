@@ -1,0 +1,41 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - run: ./mvnw -B verify
+        working-directory: node
+      - run: python3 -m unittest -v test_benchmark
+
+  compose-crash:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build --detach
+      - name: Acknowledged write survives killing the leader
+        run: |
+          # Retries cover slow first requests while the JVMs warm up; a repeated write only raises the version.
+          call() { curl -sf --retry 60 --retry-delay 1 --retry-all-errors "$@"; echo; }
+          put() { call -X PUT localhost:8080/kv -H 'Content-Type: application/json' -d "{\"key\":\"k\",\"value\":\"$1\"}"; }
+          for p in 8080 8081 8082 8083 8084; do call localhost:$p/health; done
+          put before
+          docker compose kill --signal KILL node1
+          docker compose start node1
+          call localhost:8080/health
+          # Ask the leader alone: a quorum read could get the value from the followers.
+          curl -sf localhost:8080/local_read/k | grep '"value":"before"'
+          # Warm up without touching k. A leader that lost k would answer 503 here, and a retry would hide it.
+          call -X PUT localhost:8080/kv -H 'Content-Type: application/json' -d '{"key":"warmup","value":"x"}'
+          curl -sf -X PUT localhost:8080/kv -H 'Content-Type: application/json' -d '{"key":"k","value":"after"}'
+          call localhost:8082/kv/k | grep '"value":"after"'
+      - if: failure()
+        run: docker compose logs

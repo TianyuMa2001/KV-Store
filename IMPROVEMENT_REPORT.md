@@ -1,5 +1,29 @@
 # KV Store Improvement Report
 
+## Update, December 2026: Acknowledged Writes Lost After a Leader Restart
+
+The September version below had a defect its tests missed. Reproduced on three nodes with W=2 and R=2:
+
+1. Write `old1`, `old2`, `old3` to one key. All return 201; the last has version 3.
+2. Restart the leader. Its memory is empty, so the next write, `NEW`, gets version 1.
+3. Followers keep version 3 but still answer 201, so the leader reports `quorum_acknowledged`.
+4. A quorum read returns `old3`. The acknowledged write is gone.
+
+There were two causes, fixed separately:
+
+| Cause | Fix |
+|---|---|
+| A follower confirmed a version it had ignored | It returns 409 with the value it kept. The leader sends its latest value and counts the follower only if it holds or accepts exactly that |
+| Versions and values lived only in memory | A write-ahead journal, forced to disk before any confirmation and replayed on startup |
+
+Review found that a first version of this fix compared version numbers only. If the leader had lost its disk, overlapping writes could still be acknowledged while followers kept the old value. Comparing values closed that gap.
+
+The suite now has 24 Java tests. `KvCrashRecoveryTests` runs the scenario above with real processes and kills the leader; it fails when the journal is turned off.
+
+Limits: every write waits for its own disk sync, and the journal is never compacted, so it grows with each write. If a leader loses its data directory, writes to an existing key return 503 until its version passes the followers' copies. The benchmarks below ran in memory and do not measure journal cost. Tests kill processes, not machines, so power loss is untested.
+
+The rest of this report describes the September 2026 version.
+
 ## Executive Summary
 
 The original quorum demonstration has been improved into a single-leader, in-memory KV prototype with clearer semantics, safer concurrency, fault injection, and reproducible measurements. The central fixes are atomic per-key version allocation, parallel replication/read fan-out, protection against older replicas overwriting newer values, and explicit timeout responses indicating an indeterminate write that has already been applied locally.

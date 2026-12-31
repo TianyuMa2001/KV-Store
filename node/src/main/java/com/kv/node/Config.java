@@ -28,6 +28,10 @@ public class Config {
     @Value("${FANOUT_THREADS:64}")
     public int fanoutThreads = 64;
 
+    // Directory for the write-ahead journal. Blank keeps data in memory only.
+    @Value("${DATA_DIR:}")
+    public String dataDir = "";
+
     // Write quorum and read quorum
     @Value("${WRITE_QUORUM_SIZE:1}")
     public int writeQuorum;

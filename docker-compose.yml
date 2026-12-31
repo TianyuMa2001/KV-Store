@@ -6,6 +6,9 @@ services:
       FOLLOWER_URLS: http://node2:8080,http://node3:8080,http://node4:8080,http://node5:8080
       WRITE_QUORUM_SIZE: 3
       READ_QUORUM_SIZE: 3
+      DATA_DIR: /data
+    volumes:
+      - node1-data:/data
     ports:
       - "8080:8080"
 
@@ -15,6 +18,9 @@ services:
       ROLE: follower
       FOLLOWER_URLS: http://node1:8080,http://node3:8080,http://node4:8080,http://node5:8080
       READ_QUORUM_SIZE: 3
+      DATA_DIR: /data
+    volumes:
+      - node2-data:/data
     ports:
       - "8081:8080"
 
@@ -24,6 +30,9 @@ services:
       ROLE: follower
       FOLLOWER_URLS: http://node1:8080,http://node2:8080,http://node4:8080,http://node5:8080
       READ_QUORUM_SIZE: 3
+      DATA_DIR: /data
+    volumes:
+      - node3-data:/data
     ports:
       - "8082:8080"
 
@@ -33,6 +42,9 @@ services:
       ROLE: follower
       FOLLOWER_URLS: http://node1:8080,http://node2:8080,http://node3:8080,http://node5:8080
       READ_QUORUM_SIZE: 3
+      DATA_DIR: /data
+    volumes:
+      - node4-data:/data
     ports:
       - "8083:8080"
 
@@ -42,5 +54,15 @@ services:
       ROLE: follower
       FOLLOWER_URLS: http://node1:8080,http://node2:8080,http://node3:8080,http://node4:8080
       READ_QUORUM_SIZE: 3
+      DATA_DIR: /data
+    volumes:
+      - node5-data:/data
     ports:
       - "8084:8080"
+
+volumes:
+  node1-data:
+  node2-data:
+  node3-data:
+  node4-data:
+  node5-data:

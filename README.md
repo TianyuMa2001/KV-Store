@@ -8,11 +8,11 @@ A distributed key-value store built on **leader/follower replication with quorum
 - **Writes** always go to the leader: version allocation and local installation are atomic per key. Replication fans out to all followers in parallel; the leader responds after **W** acknowledgements (including itself), while already-submitted replication continues.
 - **Reads** can hit any node: with `R=1` the node reads locally; with `R>1` the coordinator queries peers in parallel, requires **R reachable responses**, and returns the value with the highest version.
 - **Timeouts are explicit**: a write that misses quorum returns `503` with `status=indeterminate` and `localApplied=true`; a read that cannot reach R nodes returns `503`.
-- **Followers are monotonic**: older versions cannot overwrite newer values, and a conflicting value at the same version is rejected with `409`.
-- Storage is an in-process `ConcurrentHashMap` (no persistence — data is lost on restart).
+- **Followers are monotonic and confirm only what they hold**: an older version, or a different value at the same version, is rejected with `409` and the value the follower kept. The leader then sends its latest value, and counts the follower only once it holds exactly that value or accepts it.
+- **Writes are durable when `DATA_DIR` is set**: each node appends to a checksummed write-ahead journal and forces it to disk before confirming, then replays it on startup. An unfinished last record is dropped; damage anywhere else stops startup instead of silently losing data. With `DATA_DIR` blank, data lives in memory only.
 - Artificial delays simulate a real system: followers `sleep 200ms` on replicate, the leader `sleep 200ms` after a write, and reads `sleep 50ms`.
 
-`docker-compose.yml` starts **5 nodes** by default (1 leader + 4 followers) with `W=3` and `R=3`.
+`docker-compose.yml` starts **5 nodes** by default (1 leader + 4 followers) with `W=3` and `R=3`, each with its own data volume.
 
 ## HTTP API
 
@@ -22,7 +22,7 @@ A distributed key-value store built on **leader/follower replication with quorum
 | `GET` | `/kv/{key}` | Quorum read: collect from R nodes and return the newest version |
 | `GET` | `/local_read/{key}` | Read this node only (no read delay; used for testing) |
 | `PUT` | `/replicate` | Internal endpoint: follower receives replication from the leader |
-| `GET` | `/health` | Role, failed replication count, queued and active fan-out tasks |
+| `GET` | `/health` | Role, journal state (`off`, `ok` or `failed`), failed replication count, queued and active fan-out tasks |
 
 A successful write returns `201 {"key":..., "version":...}`; if the write quorum isn't reached it returns `503`.
 
@@ -34,6 +34,7 @@ A successful write returns `201 {"key":..., "version":...}`; if the write quorum
 | `FOLLOWER_URLS` | empty | Other node URLs, comma-separated (leader uses these for replication and read fan-out) |
 | `WRITE_QUORUM_SIZE` | `1` | Write quorum W |
 | `READ_QUORUM_SIZE` | `1` | Read quorum R |
+| `DATA_DIR` | empty | Journal directory, one per node; blank keeps data in memory only |
 | `QUORUM_TIMEOUT_MS` | `1000` | End-to-end quorum deadline and peer HTTP timeout |
 | `REPLICATION_DELAY_MS` | `200` | Artificial follower replication delay |
 | `WRITE_DELAY_MS` | `200` | Artificial leader write delay |
@@ -45,9 +46,6 @@ A successful write returns `201 {"key":..., "version":...}`; if the write quorum
 ### Docker Compose (recommended)
 
 ```bash
-# Build the jar first (the Dockerfile copies target/*.jar)
-cd node && ./mvnw clean package -DskipTests && cd ..
-
 docker compose up --build
 ```
 
@@ -79,7 +77,7 @@ cd ..
 python benchmark.py --requests 600 --warmup 200 --output evidence/benchmark
 ```
 
-The 10 tests cover concurrent same-key writes, stale/out-of-order replication, slow and unreachable peers, W=1 fan-out, timeout/partial-write semantics, absent-key quorum reads, newest-version selection, invalid inputs, and Spring startup.
+The 24 tests cover concurrent same-key writes, stale/out-of-order replication, slow and unreachable peers, W=1 fan-out, timeout/partial-write semantics, absent-key quorum reads, newest-version selection, invalid inputs, journal recovery and damage, and Spring startup. `KvCrashRecoveryTests` starts three real node processes, kills the leader and checks that acknowledged writes are still there.
 
 `benchmark.py` starts five real JVMs and runs a deterministic, repeated matrix over W/R, read/write ratio, artificial delay, and slow/unreachable faults. It records TPS, successful TPS, mean/P95/P99 latency, success rate, stale-read rate, per-request evidence, node logs, environment metadata, and hashes. See `IMPROVEMENT_REPORT.md` for the measured results and limitations.
 
@@ -93,6 +91,7 @@ KV-Store/
     └── src/main/java/com/kv/node/
         ├── NodeApplication.java  # Spring Boot entry point + RestClient bean
         ├── KvController.java      # read / write / replicate endpoints
+        ├── Journal.java          # write-ahead journal and crash recovery
         ├── Config.java           # environment-variable configuration
         ├── Dto.java              # request bodies
         ├── VersionedValue.java   # value with a version number
